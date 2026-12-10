@@ -246,8 +246,17 @@ class Reservation(BaseModel):
     )
 
 
+class BookingHold(FlightInfo):
+    user_id: str
+    cabin: CabinClass
+    expires_at_minute: int
+
+
 class FlightDB(DB):
     """Database of all flights, users, and reservations."""
+
+    elapsed_minutes: int = Field(default=0, ge=0)
+    holds: List[BookingHold] = Field(default_factory=list)
 
     flights: Dict[str, Flight] = Field(
         description="Dictionary of all flights indexed by flight number"
@@ -258,6 +267,15 @@ class FlightDB(DB):
     reservations: Dict[str, Reservation] = Field(
         description="Dictionary of all reservations indexed by reservation ID"
     )
+
+    def advance_minutes(self, minutes: int) -> None:
+        """Advance the scenario clock between interactions and expire past holds."""
+        if minutes < 0:
+            raise ValueError("Scenario time cannot move backwards")
+        self.elapsed_minutes += minutes
+        self.holds = [
+            h for h in self.holds if h.expires_at_minute > self.elapsed_minutes
+        ]
 
     def get_statistics(self) -> dict[str, Any]:
         """Get the statistics of the database."""

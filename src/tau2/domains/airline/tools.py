@@ -8,6 +8,7 @@ from loguru import logger
 from tau2.domains.airline.data_model import (
     AirportCode,
     AirportInfo,
+    BookingHold,
     CabinClass,
     Certificate,
     DirectFlight,
@@ -101,6 +102,49 @@ class AirlineTools(ToolKitBase):  # Tools
         """Get the current datetime."""
         return "2024-05-15T15:00:00"
 
+    def _active_holds(self, flight_number: str, date: str) -> list[BookingHold]:
+        return [
+            hold
+            for hold in self.db.holds
+            if hold.flight_number == flight_number
+            and hold.date == date
+            and hold.expires_at_minute > self.db.elapsed_minutes
+        ]
+
+    @is_tool(ToolType.WRITE)
+    def hold_seat(
+        self, user_id: str, flight_number: str, date: str, cabin: CabinClass
+    ) -> BookingHold:
+        """Hold one seat for this traveler for ten simulated minutes.
+
+        Repeating a current hold returns the same expiry. A matching booking
+        automatically uses the hold.
+        """
+        self._get_user(user_id)
+        flight = self._get_flight_instance(flight_number, date)
+        if not isinstance(flight, FlightDateStatusAvailable):
+            raise ValueError("Flight is unavailable")
+        current = [
+            h for h in self._active_holds(flight_number, date) if h.cabin == cabin
+        ]
+        for hold in current:
+            if hold.user_id == user_id:
+                return hold
+        if len(current) >= flight.available_seats[cabin]:
+            raise ValueError("No seats available to hold")
+        hold = BookingHold(
+            user_id=user_id,
+            flight_number=flight_number,
+            date=date,
+            cabin=cabin,
+            expires_at_minute=self.db.elapsed_minutes + 10,
+        )
+        self.db.holds = [
+            h for h in self.db.holds if h.expires_at_minute > self.db.elapsed_minutes
+        ]
+        self.db.holds.append(hold)
+        return hold
+
     def _search_direct_flight(
         self,
         date: str,
@@ -129,6 +173,9 @@ class AirlineTools(ToolKitBase):  # Tools
                 )
             )
             if check:
+                seats = flight.dates[date].available_seats.copy()
+                for hold in self._active_holds(flight.flight_number, date):
+                    seats[hold.cabin] -= 1
                 direct_flight = DirectFlight(
                     flight_number=flight.flight_number,
                     origin=flight.origin,
@@ -136,7 +183,7 @@ class AirlineTools(ToolKitBase):  # Tools
                     status="available",
                     scheduled_departure_time_est=flight.scheduled_departure_time_est,
                     scheduled_arrival_time_est=flight.scheduled_arrival_time_est,
-                    available_seats=flight.dates[date].available_seats,
+                    available_seats=seats,
                     prices=flight.dates[date].prices,
                 )
                 results.append(direct_flight)
@@ -243,6 +290,7 @@ class AirlineTools(ToolKitBase):  # Tools
 
         # Update flights and calculate price
         total_price = 0
+        redeemed_holds = []
         all_flights_date_data: list[FlightDateStatusAvailable] = []
 
         for flight_info in flights:
@@ -257,8 +305,15 @@ class AirlineTools(ToolKitBase):  # Tools
                     f"Flight {flight_number} not available on date {flight_info.date}"
                 )
             # Checking seat availability
-            if flight_date_data.available_seats[cabin] < len(passengers):
+            holds = [
+                h
+                for h in self._active_holds(flight_number, flight_info.date)
+                if h.cabin == cabin
+            ]
+            other_holds = sum(h.user_id != user_id for h in holds)
+            if flight_date_data.available_seats[cabin] - other_holds < len(passengers):
                 raise ValueError(f"Not enough seats on flight {flight_number}")
+            redeemed_holds.extend(h for h in holds if h.user_id == user_id)
             # Calculate price
             price = flight_date_data.prices[cabin]
             # Update reservation
@@ -311,6 +366,7 @@ class AirlineTools(ToolKitBase):  # Tools
                 user.payment_methods.pop(payment_id)
 
         # Update DB
+        self.db.holds = [h for h in self.db.holds if h not in redeemed_holds]
         for flight_date_data in all_flights_date_data:
             flight_date_data.available_seats[cabin] -= len(passengers)
         self.db.reservations[reservation_id] = reservation
@@ -656,7 +712,13 @@ class AirlineTools(ToolKitBase):  # Tools
                 )
 
             # Check seat availability
-            if flight_date_data.available_seats[cabin] < len(reservation.passengers):
+            held = sum(
+                h.cabin == cabin
+                for h in self._active_holds(flight_info.flight_number, flight_info.date)
+            )
+            if flight_date_data.available_seats[cabin] - held < len(
+                reservation.passengers
+            ):
                 raise ValueError(
                     f"Not enough seats on flight {flight_info.flight_number}"
                 )

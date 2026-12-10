@@ -456,3 +456,36 @@ if __name__ == "__main__":
     # test_update_reservation_baggages()
     # test_update_reservation_flights()
     # test_update_reservation_passengers()
+
+
+def test_hold_lifecycle(environment, reservation_call):
+    tools = environment.tools
+    db = tools.db
+    date = "2024-05-16"
+    flight = db.flights["HAT001"].dates[date]
+    flight.available_seats["economy"] = 1
+    args = ("mia_li_3668", "HAT001", date, "economy")
+
+    def available():
+        return tools.search_direct_flight("PHL", "LGA", date)[0].available_seats[
+            "economy"
+        ]
+
+    assert available() == 1
+    assert tools.hold_seat(*args).expires_at_minute == 10
+    other = db.users[args[0]].model_copy(update={"user_id": "second_traveler"})
+    db.users[other.user_id] = other
+    with pytest.raises(ValueError, match="No seats"):
+        tools.hold_seat(other.user_id, *args[1:])
+    other_booking = reservation_call.model_copy(deep=True)
+    other_booking.arguments["user_id"] = other.user_id
+    assert environment.get_response(other_booking).error
+    db.advance_minutes(9)
+    assert tools.hold_seat(*args).expires_at_minute == 10
+    assert available() == 0
+    db.advance_minutes(1)
+    assert available() == 1
+    tools.hold_seat(*args)
+    assert not environment.get_response(reservation_call).error
+    assert available() == 0
+    assert not db.holds
