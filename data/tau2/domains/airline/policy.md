@@ -165,3 +165,7 @@ Only compensate if the user is a silver/gold member or has travel insurance or f
 - If the user complains about delayed flights in a reservation and wants to change or cancel the reservation, the agent can offer a certificate as a gesture after confirming the facts and changing or cancelling the reservation, with the amount being $50 times the number of passengers.
 
 Do not offer compensation for any other reason than the ones listed above.
+
+## Temporary booking holds
+
+With explicit confirmation, hold one seat for a named user, flight, date, and cabin for ten simulated minutes. A hold is free. Repeating it before expiry keeps the original deadline. Booking the matching itinerary consumes the hold. Searching alone never creates a hold.
